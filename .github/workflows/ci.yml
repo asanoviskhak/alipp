@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-parity:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Vet Go packages
+        run: go vet ./...
+
+      - name: Run Go tests with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Build CLI and verify version
+        run: |
+          go build -o alipp .
+          ./alipp version
+
+      - name: Verify Go interpreter and Node.js transpiler parity on examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in examples/*.alipp; do
+            echo "Checking parity for $f..."
+            go_out=$(mktemp)
+            js_out=$(mktemp)
+            ./alipp run "$f" > "$go_out"
+            ./alipp compile "$f" | node > "$js_out"
+            diff -u "$go_out" "$js_out"
+            rm -f "$go_out" "$js_out"
+          done

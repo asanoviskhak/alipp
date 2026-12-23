@@ -2,7 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"strconv"
 
 	"github.com/asanoviskhak/alipp/src/ast"
 	"github.com/asanoviskhak/alipp/src/lexer"
@@ -14,8 +13,9 @@ type (
 	infixParseFunction  func(ast.Expression) ast.Expression
 )
 
+// Parser is a Pratt (top-down operator precedence) parser for Alipp source code.
 type Parser struct {
-	lexerInstance *lexer.Lexer
+	l *lexer.Lexer
 
 	currentToken token.Token
 	peekToken    token.Token
@@ -27,7 +27,7 @@ type Parser struct {
 }
 
 // Here we use iota to give the following constants incrementing numbers as values.
-// The blank identifier _ takes the zero value and the following constants get assigned the values 1 to 7.
+// The blank identifier _ takes the zero value and the following constants get assigned ascending values.
 // Which numbers we use doesn’t matter, but the order and the relation to each other do.
 // What we want out of these constants is to later be able to answer: “does the *
 // operator have a higher precedence than the == operator?
@@ -35,253 +35,188 @@ type Parser struct {
 const (
 	_ int = iota
 	LOWEST
-	EQUALS      // ==
-	LESSGREATER // > or <
-	SUM         // +
-	PRODUCT     // *
+	ASSIGN      // = += -= *= /= %= (right-associative via precedence-1)
+	OR          // ||
+	AND         // &&
+	EQUALS      // == !=
+	LESSGREATER // < > <= >=
+	SUM         // + -
+	PRODUCT     // * / %
 	PREFIX      // -X or !X
 	CALL        // myFunction(X)
+	INDEX       // array[index]
 )
 
 var precedences = map[token.TokenType]int{
-	token.EQ:       EQUALS,
-	token.NOT_EQ:   EQUALS,
-	token.LT:       LESSGREATER,
-	token.GT:       LESSGREATER,
-	token.PLUS:     SUM,
-	token.MINUS:    SUM,
-	token.SLASH:    PRODUCT,
-	token.ASTERISK: PRODUCT,
+	token.ASSIGN:          ASSIGN,
+	token.PLUS_ASSIGN:     ASSIGN,
+	token.MINUS_ASSIGN:    ASSIGN,
+	token.ASTERISK_ASSIGN: ASSIGN,
+	token.SLASH_ASSIGN:    ASSIGN,
+	token.PERCENT_ASSIGN:  ASSIGN,
+	token.OR:              OR,
+	token.AND:             AND,
+	token.EQ:              EQUALS,
+	token.NOT_EQ:          EQUALS,
+	token.LT:              LESSGREATER,
+	token.GT:              LESSGREATER,
+	token.LT_EQ:           LESSGREATER,
+	token.GT_EQ:           LESSGREATER,
+	token.PLUS:            SUM,
+	token.MINUS:           SUM,
+	token.SLASH:           PRODUCT,
+	token.ASTERISK:        PRODUCT,
+	token.PERCENT:         PRODUCT,
+	token.LPAREN:          CALL,
+	token.LBRACKET:        INDEX,
 }
 
-func NewParser(lexerInstance *lexer.Lexer) *Parser {
-	parser := &Parser{lexerInstance: lexerInstance, errors: []string{}}
-
-	parser.nextToken()
-	parser.nextToken()
-
-	parser.prefixParseFunctions = make(map[token.TokenType]prefixParseFunction)
-	parser.registerPrefix(token.IDENT, parser.parseIdentifier)
-	parser.registerPrefix(token.INT, parser.parseIntegerLiteral)
-
-	parser.registerPrefix(token.EXCLAMATION, parser.parsePrefixExpression)
-	parser.registerPrefix(token.MINUS, parser.parsePrefixExpression)
-
-	parser.infixParseFunctions = make(map[token.TokenType]infixParseFunction)
-	parser.registerInfix(token.PLUS, parser.parseInfixExpression)
-	parser.registerInfix(token.MINUS, parser.parseInfixExpression)
-	parser.registerInfix(token.SLASH, parser.parseInfixExpression)
-	parser.registerInfix(token.ASTERISK, parser.parseInfixExpression)
-	parser.registerInfix(token.EQ, parser.parseInfixExpression)
-	parser.registerInfix(token.NOT_EQ, parser.parseInfixExpression)
-	parser.registerInfix(token.LT, parser.parseInfixExpression)
-	parser.registerInfix(token.GT, parser.parseInfixExpression)
-
-	return parser
-}
-
-func (parser *Parser) Errors() []string {
-	return parser.errors
-}
-
-func (parser *Parser) peekError(tokenType token.TokenType) {
-	msg := fmt.Sprintf("expected next token to be %s, got %s instead",
-		tokenType, parser.peekToken.Type)
-	parser.errors = append(parser.errors, msg)
-}
-
-func (parser *Parser) peekPrecedence() int {
-	if parser, ok := precedences[parser.peekToken.Type]; ok {
-		return parser
+// NewParser creates a Parser backed by the given Lexer and registers all prefix and infix parse functions.
+func NewParser(l *lexer.Lexer) *Parser {
+	p := &Parser{
+		l:                    l,
+		errors:               []string{},
+		prefixParseFunctions: make(map[token.TokenType]prefixParseFunction),
+		infixParseFunctions:  make(map[token.TokenType]infixParseFunction),
 	}
 
-	return LOWEST
+	// Read two tokens so currentToken and peekToken are both set.
+	p.nextToken()
+	p.nextToken()
+
+	p.registerPrefix(token.IDENT, p.parseIdentifier)
+	p.registerPrefix(token.INT, p.parseIntegerLiteral)
+	p.registerPrefix(token.FLOAT, p.parseFloatLiteral)
+	p.registerPrefix(token.STRING, p.parseStringLiteral)
+	p.registerPrefix(token.EXCLAMATION, p.parsePrefixExpression)
+	p.registerPrefix(token.MINUS, p.parsePrefixExpression)
+	p.registerPrefix(token.TRUE, p.parseBoolean)
+	p.registerPrefix(token.FALSE, p.parseBoolean)
+	p.registerPrefix(token.NULL, p.parseNullLiteral)
+	p.registerPrefix(token.LPAREN, p.parseGroupedExpression)
+	p.registerPrefix(token.IF, p.parseIfExpression)
+	p.registerPrefix(token.WHILE, p.parseWhileExpression)
+	p.registerPrefix(token.FOR, p.parseForExpression)
+	p.registerPrefix(token.FUNCTION, p.parseFunctionLiteral)
+	p.registerPrefix(token.LBRACKET, p.parseArrayLiteral)
+	p.registerPrefix(token.LBRACE, p.parseHashLiteral)
+
+	p.registerInfix(token.ASSIGN, p.parseAssignExpression)
+	for _, tokType := range []token.TokenType{
+		token.PLUS_ASSIGN,
+		token.MINUS_ASSIGN,
+		token.ASTERISK_ASSIGN,
+		token.SLASH_ASSIGN,
+		token.PERCENT_ASSIGN,
+	} {
+		p.registerInfix(tokType, p.parseCompoundAssignExpression)
+	}
+	for _, tokType := range []token.TokenType{
+		token.OR,
+		token.AND,
+		token.PLUS,
+		token.MINUS,
+		token.SLASH,
+		token.ASTERISK,
+		token.PERCENT,
+		token.EQ,
+		token.NOT_EQ,
+		token.LT,
+		token.GT,
+		token.LT_EQ,
+		token.GT_EQ,
+	} {
+		p.registerInfix(tokType, p.parseInfixExpression)
+	}
+	p.registerInfix(token.LPAREN, p.parseCallExpression)
+	p.registerInfix(token.LBRACKET, p.parseIndexExpression)
+
+	return p
 }
 
-func (parser *Parser) currentPrecedence() int {
-	if parser, ok := precedences[parser.currentToken.Type]; ok {
-		return parser
+// ParseProgram parses the entire token stream into an AST Program.
+func (p *Parser) ParseProgram() *ast.Program {
+	program := &ast.Program{
+		Statements: []ast.Statement{},
 	}
 
-	return LOWEST
-}
-
-func (parser *Parser) nextToken() {
-	parser.currentToken = parser.peekToken
-	parser.peekToken = parser.lexerInstance.NextToken()
-}
-
-func (parser *Parser) ParseProgram() *ast.Program {
-	program := &ast.Program{}
-	program.Statements = []ast.Statement{}
-
-	for !parser.currentTokenIs(token.EOF) {
-		statement := parser.parseStatement()
-
+	for !p.currentTokenIs(token.EOF) {
+		statement := p.parseStatement()
 		if statement != nil {
 			program.Statements = append(program.Statements, statement)
 		}
-
-		parser.nextToken()
+		p.nextToken()
 	}
+
 	return program
 }
 
-func (parser *Parser) parseStatement() ast.Statement {
-	switch parser.currentToken.Type {
-	case token.LET:
-		return parser.parseLetStatement()
-	case token.RETURN:
-		return parser.parseReturnStatement()
-	default:
-		return parser.parseExpressionStatement()
-	}
+// Errors returns all syntax errors accumulated during parsing.
+func (p *Parser) Errors() []string {
+	return p.errors
 }
 
-func (parser *Parser) parseLetStatement() *ast.LetStatement {
-	statement := &ast.LetStatement{Token: parser.currentToken}
-
-	if !parser.expectPeek(token.IDENT) {
-		return nil
-	}
-
-	statement.Name = &ast.Identifier{Token: parser.currentToken, Value: parser.currentToken.Literal}
-
-	if !parser.expectPeek(token.ASSIGN) {
-		return nil
-	}
-
-	// TODO: Skipping the expression until we encounter semicolon
-
-	for !parser.currentTokenIs(token.SEMICOLON) {
-		parser.nextToken()
-	}
-
-	return statement
+func (p *Parser) registerPrefix(tokenType token.TokenType, fn prefixParseFunction) {
+	p.prefixParseFunctions[tokenType] = fn
 }
 
-func (parser *Parser) parseIdentifier() ast.Expression {
-	return &ast.Identifier{Token: parser.currentToken, Value: parser.currentToken.Literal}
+func (p *Parser) registerInfix(tokenType token.TokenType, fn infixParseFunction) {
+	p.infixParseFunctions[tokenType] = fn
 }
 
-func (parser *Parser) currentTokenIs(tokenType token.TokenType) bool {
-	return parser.currentToken.Type == tokenType
+func (p *Parser) nextToken() {
+	p.currentToken = p.peekToken
+	p.peekToken = p.l.NextToken()
 }
 
-func (parser *Parser) peekTokenIs(tokenType token.TokenType) bool {
-	return parser.peekToken.Type == tokenType
+func (p *Parser) currentTokenIs(tokenType token.TokenType) bool {
+	return p.currentToken.Type == tokenType
 }
 
-func (parser *Parser) expectPeek(tokenType token.TokenType) bool {
-	if parser.peekTokenIs(tokenType) {
-		parser.nextToken()
+func (p *Parser) peekTokenIs(tokenType token.TokenType) bool {
+	return p.peekToken.Type == tokenType
+}
+
+func (p *Parser) expectPeek(tokenType token.TokenType) bool {
+	if p.peekTokenIs(tokenType) {
+		p.nextToken()
 		return true
-	} else {
-		parser.peekError(tokenType)
-		return false
 	}
+	p.peekError(tokenType)
+	return false
 }
 
-func (parser *Parser) parseReturnStatement() *ast.ReturnStatement {
-	statement := &ast.ReturnStatement{Token: parser.currentToken}
-	parser.nextToken()
-
-	// TODO: skipping the expression until semicolon is encountered
-	for !parser.currentTokenIs(token.SEMICOLON) {
-		parser.nextToken()
+func (p *Parser) peekPrecedence() int {
+	if prec, ok := precedences[p.peekToken.Type]; ok {
+		return prec
 	}
-
-	return statement
+	return LOWEST
 }
 
-func (parser *Parser) registerPrefix(tokenType token.TokenType, function prefixParseFunction) {
-	parser.prefixParseFunctions[tokenType] = function
-}
-
-func (parser *Parser) registerInfix(tokenType token.TokenType, function infixParseFunction) {
-	parser.infixParseFunctions[tokenType] = function
-}
-
-func (parser *Parser) parseExpressionStatement() *ast.ExpressionStatement {
-	statement := &ast.ExpressionStatement{Token: parser.currentToken}
-	statement.Expression = parser.parseExpression(LOWEST)
-
-	if parser.peekTokenIs(token.SEMICOLON) {
-		parser.nextToken()
+func (p *Parser) currentPrecedence() int {
+	if prec, ok := precedences[p.currentToken.Type]; ok {
+		return prec
 	}
-
-	return statement
+	return LOWEST
 }
 
-func (parser *Parser) noPrefixParseFnError(tokenType token.TokenType) {
-	message := fmt.Sprintf("no prefix parse function for %s found", tokenType)
-	parser.errors = append(parser.errors, message)
-}
-
-func (parser *Parser) parseExpression(precedence int) ast.Expression {
-	prefix := parser.prefixParseFunctions[parser.currentToken.Type]
-
-	if prefix == nil {
-		parser.noPrefixParseFnError(parser.currentToken.Type)
-		return nil
-	}
-
-	leftExpression := prefix()
-
-	for !parser.peekTokenIs(token.SEMICOLON) && precedence < parser.peekPrecedence() {
-		infix := parser.infixParseFunctions[parser.peekToken.Type]
-
-		if infix == nil {
-			return leftExpression
+func (p *Parser) addError(tok token.Token, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	if tok.Line > 0 {
+		if tok.Column > 0 {
+			msg = fmt.Sprintf("[%d:%d] %s", tok.Line, tok.Column, msg)
+		} else {
+			msg = fmt.Sprintf("[%d] %s", tok.Line, msg)
 		}
-
-		parser.nextToken()
-
-		leftExpression = infix(leftExpression)
 	}
-
-	return leftExpression
+	p.errors = append(p.errors, msg)
 }
 
-func (parser *Parser) parseIntegerLiteral() ast.Expression {
-	literal := &ast.IntegerLiteral{Token: parser.currentToken}
-	value, error := strconv.ParseInt(parser.currentToken.Literal, 0, 64)
-
-	if error != nil {
-		message := fmt.Sprintf("wasn't able to parse %q as integer", parser.currentToken.Literal)
-		parser.errors = append(parser.errors, message)
-
-		return nil
-	}
-
-	literal.Value = value
-
-	return literal
+func (p *Parser) peekError(tokenType token.TokenType) {
+	p.addError(p.peekToken, "expected next token to be %s, got %s instead",
+		tokenType, p.peekToken.Type)
 }
 
-func (parser *Parser) parsePrefixExpression() ast.Expression {
-	expression := &ast.PrefixExpression{
-		Token:    parser.currentToken,
-		Operator: parser.currentToken.Literal,
-	}
-
-	parser.nextToken()
-
-	expression.Right = parser.parseExpression(PREFIX)
-
-	return expression
-}
-
-func (parser *Parser) parseInfixExpression(left ast.Expression) ast.Expression {
-	expression := &ast.InfixExpression{
-		Token:    parser.currentToken,
-		Operator: parser.currentToken.Literal,
-		Left:     left,
-	}
-
-	precedence := parser.currentPrecedence()
-	parser.nextToken()
-	expression.Right = parser.parseExpression(precedence)
-
-	return expression
+func (p *Parser) noPrefixParseFnError(tokenType token.TokenType) {
+	p.addError(p.currentToken, "no prefix parse function for %s found", tokenType)
 }
