@@ -5,6 +5,8 @@ type TokenType string
 type Token struct {
 	Type    TokenType
 	Literal string
+	Line    int
+	Column  int
 }
 
 const (
@@ -12,27 +14,42 @@ const (
 	EOF     = "БҮТТҮ"
 	IDENT   = "ИДЕНТИФИКАТОР"
 	INT     = "БҮТҮН_САН"
+	FLOAT   = "БӨЛЧӨК_САН"
+	STRING  = "САП"
 
 	// Operators
-	ASSIGN      = "="
-	PLUS        = "+"
-	MINUS       = "-"
-	EXCLAMATION = "!"
-	ASTERISK    = "*"
-	SLASH       = "/"
-	LT          = "<"
-	GT          = ">"
-	EQ          = "=="
-	NOT_EQ      = "!="
+	ASSIGN          = "="
+	PLUS            = "+"
+	MINUS           = "-"
+	EXCLAMATION     = "!"
+	ASTERISK        = "*"
+	SLASH           = "/"
+	PERCENT         = "%"
+	PLUS_ASSIGN     = "+="
+	MINUS_ASSIGN    = "-="
+	ASTERISK_ASSIGN = "*="
+	SLASH_ASSIGN    = "/="
+	PERCENT_ASSIGN  = "%="
+	LT              = "<"
+	GT              = ">"
+	LT_EQ           = "<="
+	GT_EQ           = ">="
+	EQ              = "=="
+	NOT_EQ          = "!="
+	AND             = "&&"
+	OR              = "||"
 
 	// Delimiters
 	COMMA     = ","
 	SEMICOLON = ";"
+	COLON     = ":"
 
-	LPAREN = "("
-	RPAREN = ")"
-	LBRACE = "{"
-	RBRACE = "}"
+	LPAREN   = "("
+	RPAREN   = ")"
+	LBRACE   = "{"
+	RBRACE   = "}"
+	LBRACKET = "["
+	RBRACKET = "]"
 
 	// Keywords
 	FUNCTION = "ФУНКЦИЯ"
@@ -42,6 +59,11 @@ const (
 	IF       = "ЭГЕР"
 	ELSE     = "ЖЕ"
 	RETURN   = "КАЙТАР"
+	NULL     = "БОШ"
+	WHILE    = "КАЙТАЛА"
+	BREAK    = "ТОКТОТ"
+	CONTINUE = "УЛАНТ"
+	FOR      = "ҮЧҮН"
 
 	// Excerpt From
 	// Writing An Interpreter In Go
@@ -58,6 +80,11 @@ var keywords = map[string]TokenType{
 	"эгер":    IF,
 	"же":      ELSE,
 	"кайтар":  RETURN,
+	"бош":     NULL,
+	"кайтала": WHILE,
+	"токтот":  BREAK,
+	"улант":   CONTINUE,
+	"үчүн":    FOR,
 }
 
 func LookupIdent(ident string) TokenType {
